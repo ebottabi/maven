@@ -10,6 +10,7 @@ output/
 reports/
 
 # Memory (local state)
+memory/schemas/
 memory/schemas/*.json
 memory/trajectories/
 memory/learned/

@@ -12,6 +12,7 @@ mod render;
 mod safety;
 mod scheduler;
 mod tools;
+mod tui;
 mod types;
 
 use learning::{experience, learned, trajectory};
