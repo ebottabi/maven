@@ -1,0 +1,28 @@
+# Build artifacts
+target/
+*.db
+
+# Secrets
+.env
+
+# Output files (generated, not committed)
+output/
+reports/
+
+# Memory (local state)
+memory/schemas/*.json
+memory/trajectories/
+memory/learned/
+memory/queries/
+
+# OS
+.DS_Store
+
+# Screenshots
+output/screenshots/
+
+# Conversations
+conversations/
+
+# Chrome temp dirs
+maven-chrome-*

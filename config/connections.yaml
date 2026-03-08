@@ -1,0 +1,78 @@
+# Database and service connections
+# Credentials referenced via environment variables - never hardcode secrets
+
+connections:
+  # ClickHouse data warehouse
+  # Each connection specifies its own database via a dedicated env var.
+  # Add more connections below for additional databases on the same or different hosts.
+
+  brails:
+    type: clickhouse
+    host: ${CLICKHOUSE_HOST}
+    port: 8123
+    protocol: http
+    database: ${CLICKHOUSE_DATABASE}       # brails
+    user: ${CLICKHOUSE_USER}
+    password: ${CLICKHOUSE_PASSWORD}
+    secure: false
+    permissions: read-only
+    cli: |
+      curl -s 'http://${CLICKHOUSE_HOST}:8123/?database=${CLICKHOUSE_DATABASE}' \
+        -H 'X-ClickHouse-User: ${CLICKHOUSE_USER}' \
+        -H 'X-ClickHouse-Key: ${CLICKHOUSE_PASSWORD}' \
+        --data-binary 'QUERY_HERE FORMAT CSVWithNames'
+    defaults:
+      timeout_s: 30
+      max_rows: 10000
+
+  # Example: second ClickHouse database on same host
+  # analytics:
+  #   type: clickhouse
+  #   host: ${CLICKHOUSE_HOST}
+  #   port: 8123
+  #   protocol: http
+  #   database: ${CLICKHOUSE_DATABASE_ANALYTICS}   # set in .env
+  #   user: ${CLICKHOUSE_USER}
+  #   password: ${CLICKHOUSE_PASSWORD}
+  #   secure: false
+  #   permissions: read-only
+  #   cli: |
+  #     curl -s 'http://${CLICKHOUSE_HOST}:8123/?database=${CLICKHOUSE_DATABASE_ANALYTICS}' \
+  #       -H 'X-ClickHouse-User: ${CLICKHOUSE_USER}' \
+  #       -H 'X-ClickHouse-Key: ${CLICKHOUSE_PASSWORD}' \
+  #       --data-binary 'QUERY_HERE FORMAT CSVWithNames'
+  #   defaults:
+  #     timeout_s: 30
+  #     max_rows: 10000
+
+  # Application database (read replica) - configure when available
+  # app_db:
+  #   type: postgres
+  #   host: ${POSTGRES_HOST}
+  #   port: 5432
+  #   database: bitnob_production
+  #   user: ${POSTGRES_READONLY_USER}
+  #   password: ${POSTGRES_READONLY_PASSWORD}
+  #   ssl: true
+  #   permissions: read-only
+  #   defaults:
+  #     timeout_s: 30
+  #     max_rows: 5000
+
+  # Slack (for notifications) - configure when available
+  # slack:
+  #   type: slack_webhook
+  #   url: ${SLACK_WEBHOOK_URL}
+  #   permissions: write-only
+  #   requires_approval: true
+  #   allowed_channels:
+  #     - "#data-reports"
+  #     - "#alerts"
+
+  # Downstream webhook - configure when available
+  # reporting_webhook:
+  #   type: webhook
+  #   url: ${REPORTING_WEBHOOK_URL}
+  #   secret: ${WEBHOOK_SECRET}
+  #   permissions: write-only
+  #   requires_approval: true
