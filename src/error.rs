@@ -15,6 +15,7 @@ pub enum AgentError {
     Config(String),
 
     #[error("Aborted")]
+    #[allow(dead_code)]
     Aborted,
 
     #[error("Cancelled by user")]

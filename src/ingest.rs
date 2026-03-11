@@ -488,6 +488,7 @@ pub fn format_watcher_list(base: &Path) -> String {
 }
 
 /// Add a webhook channel.
+#[allow(dead_code)]
 pub fn add_webhook(base: &Path, name: &str, command: &str) -> String {
     let mut webhooks = load_webhooks(base);
 
@@ -521,6 +522,7 @@ pub fn remove_webhook(base: &Path, name: &str) -> String {
 }
 
 /// Add a file watcher.
+#[allow(dead_code)]
 pub fn add_watcher(base: &Path, id: &str, directory: &str, glob_pattern: &str, command: &str) -> String {
     let mut watchers = load_watchers(base);
 

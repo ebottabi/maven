@@ -27,10 +27,63 @@ mod web;
 use crate::error::Result;
 use crate::types::ToolDef;
 
+/// Concurrency category for a tool — determines how it can be scheduled
+/// relative to other concurrent tool calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCategory {
+    /// Safe to run in parallel with other ReadOnly tools (no side effects).
+    ReadOnly,
+    /// Mutates state — must run sequentially (file writes, bash, git, etc.).
+    StateMutating,
+    /// Blocks on user input — only one at a time, pauses the agent loop.
+    Interactive,
+}
+
+/// Classify a tool by its concurrency category.
+pub fn tool_category(name: &str) -> ToolCategory {
+    match name {
+        // Interactive — block on user input
+        "ask_user" => ToolCategory::Interactive,
+
+        // Read-only — safe to parallelize
+        "read_file" | "list_files" | "grep_search" | "glob_search"
+        | "clickhouse_query" | "schema_discover"
+        | "web_search" | "web_fetch" | "http_request"
+        | "think" | "reflect" | "load_skill"
+        | "memory_search" | "memory_entities"
+        | "email_read" | "calendar_read" | "contacts_lookup"
+        | "task_list" | "document_read"
+        | "maps_search" | "maps_directions"
+        | "weather_forecast" | "currency_convert"
+        | "goal_list" | "tool_list_synthesized"
+        | "browser_open" | "browser_action" => ToolCategory::ReadOnly,
+
+        // State-mutating — run sequentially
+        "bash" | "write_file" | "code_edit" | "git"
+        | "memory_store" | "email_send" | "calendar_write"
+        | "task_create" | "notification_send"
+        | "code_execute" | "file_generate"
+        | "goal_create" | "goal_update"
+        | "propose_action" | "tool_synthesize"
+        | "spawn_agent" => ToolCategory::StateMutating,
+
+        // Unknown tools default to state-mutating for safety
+        _ => ToolCategory::StateMutating,
+    }
+}
+
 /// Execute a tool call by name. Some tools are async (HTTP-based).
 /// Note: `think`, `reflect`, `ask_user`, and `spawn_agent` are handled specially in agent.rs
 pub async fn execute(name: &str, arguments: &str) -> Result<String> {
-    match name {
+    let start = std::time::Instant::now();
+    let args_preview = if arguments.len() > 200 {
+        format!("{}...", &arguments[..197])
+    } else {
+        arguments.to_string()
+    };
+    tracing::debug!(tool = name, args = %args_preview, "Tool dispatch: executing");
+
+    let result = match name {
         "bash" => bash::execute(arguments),
         "read_file" => files::read(arguments),
         "write_file" => files::write(arguments),
@@ -75,16 +128,40 @@ pub async fn execute(name: &str, arguments: &str) -> Result<String> {
         "tool_synthesize" => crate::learning::synthesis::propose_tool(arguments),
         "tool_list_synthesized" => crate::learning::synthesis::list_synthesized(arguments),
         _ => {
-            // Check if this is an approved synthesized tool
+            tracing::debug!(tool = name, "Tool dispatch: unknown tool, checking synthesized");
             let base = crate::config::runtime_dir();
             let approved = crate::learning::synthesis::load_approved_tools(&base);
             if approved.iter().any(|t| t.name == name) {
+                tracing::debug!(tool = name, "Tool dispatch: executing synthesized tool");
                 crate::learning::synthesis::execute_synth_tool(&base, name, arguments).await
             } else {
+                tracing::warn!(tool = name, "Tool dispatch: unknown tool");
                 Ok(format!("Unknown tool: {name}"))
             }
         }
+    };
+
+    let elapsed_ms = start.elapsed().as_millis();
+    match &result {
+        Ok(output) => {
+            tracing::debug!(
+                tool = name,
+                elapsed_ms,
+                output_len = output.len(),
+                "Tool dispatch: success"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                tool = name,
+                elapsed_ms,
+                error = %e,
+                "Tool dispatch: error"
+            );
+        }
     }
+
+    result
 }
 
 /// Resolve a skill name to its file path (searches flat + subdirectories).

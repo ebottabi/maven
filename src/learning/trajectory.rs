@@ -383,6 +383,7 @@ fn recompute_total(rewards: &Rewards) -> f64 {
 
 // === Request classification ===
 
+#[allow(dead_code)]
 const VALID_CATEGORIES: &[&str] = &[
     "code_debug", "code_build", "code_review", "code_test",
     "ops_deploy", "ops_automate", "ops_incident",
@@ -391,6 +392,7 @@ const VALID_CATEGORIES: &[&str] = &[
     "schema", "explain", "general",
 ];
 
+#[allow(dead_code)]
 const CLASSIFIER_SYSTEM: &str = r#"Classify this user request into exactly one task category.
 
 Categories:
@@ -419,6 +421,7 @@ Reply with ONLY the category name. Nothing else."#;
 
 /// LLM-based request classification — sends to a cheap model for accurate categorization.
 /// Falls back to keyword matching on any error.
+#[allow(dead_code)]
 pub async fn classify_request_llm(config: &Config, request: &str) -> String {
     // Skip LLM for very short requests — keywords are fine
     if request.split_whitespace().count() <= 3 {
@@ -438,6 +441,7 @@ pub async fn classify_request_llm(config: &Config, request: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 async fn call_classifier(config: &Config, request: &str) -> Option<String> {
     let payload = serde_json::json!({
         "model": config.utility_model,
@@ -449,28 +453,7 @@ async fn call_classifier(config: &Config, request: &str) -> Option<String> {
         "temperature": 0.0,
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
-
-    let response = client
-        .post("https://openrouter.ai/api/v1/chat/completions")
-        .header("Authorization", format!("Bearer {}", config.openrouter_api_key))
-        .header("Content-Type", "application/json")
-        .header("HTTP-Referer", "https://agentic.bitnob.com")
-        .header("X-Title", "Agentic Classify")
-        .json(&payload)
-        .send()
-        .await
-        .ok()?;
-
-    if !response.status().is_success() {
-        debug!(status = %response.status(), "Classifier LLM call failed");
-        return None;
-    }
-
-    let body: serde_json::Value = response.json().await.ok()?;
+    let body = crate::llm::utility_call(config, &payload).await?;
     let raw = body["choices"][0]["message"]["content"].as_str()?;
     let category = raw.trim().to_lowercase();
 

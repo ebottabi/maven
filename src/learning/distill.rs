@@ -191,7 +191,7 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 /// Make a non-streaming LLM call for distillation.
-/// Uses the configured utility model (cheap/fast) via OpenRouter.
+/// Uses the configured utility model (cheap/fast) via the active provider.
 async fn call_llm(config: &Config, prompt: &str) -> Option<String> {
     let payload = serde_json::json!({
         "model": config.utility_model,
@@ -209,24 +209,7 @@ async fn call_llm(config: &Config, prompt: &str) -> Option<String> {
         "temperature": 0.3,
     });
 
-    let client = reqwest::Client::new();
-    let response = client
-        .post("https://openrouter.ai/api/v1/chat/completions")
-        .header("Authorization", format!("Bearer {}", config.openrouter_api_key))
-        .header("Content-Type", "application/json")
-        .header("HTTP-Referer", "https://agentic.bitnob.com")
-        .header("X-Title", "Agentic Distill")
-        .json(&payload)
-        .send()
-        .await
-        .ok()?;
-
-    if !response.status().is_success() {
-        debug!(status = %response.status(), "Distillation LLM call failed");
-        return None;
-    }
-
-    let body: serde_json::Value = response.json().await.ok()?;
+    let body = crate::llm::utility_call(config, &payload).await?;
     body["choices"][0]["message"]["content"]
         .as_str()
         .map(String::from)

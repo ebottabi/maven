@@ -231,6 +231,7 @@ pub async fn approve_all(base: &Path) -> String {
 }
 
 /// Remove resolved proposals older than 7 days.
+#[allow(dead_code)]
 pub fn cleanup(base: &Path) {
     let dir = pending_dir(base);
     let cutoff = Utc::now() - chrono::Duration::days(7);

@@ -254,6 +254,7 @@ pub fn format_schedule_list(base: &Path) -> String {
 }
 
 /// Add a new schedule entry.
+#[allow(dead_code)]
 pub fn add_schedule(base: &Path, id: &str, name: &str, cron: &str, command: &str) -> String {
     // Validate cron expression
     let cron_7 = format!("0 {} *", cron);

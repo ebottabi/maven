@@ -129,6 +129,7 @@ impl SpendingTracker {
     }
 
     /// Current spend today.
+    #[allow(dead_code)]
     pub fn today_spend(&self) -> f64 {
         self.inner.lock().unwrap().total_usd
     }

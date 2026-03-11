@@ -103,6 +103,7 @@ pub fn load_tokens(base: &Path, provider: Provider) -> Option<TokenSet> {
 
 /// List providers that have valid (decryptable) stored tokens.
 /// Doesn't check expiry — just whether credentials exist and can be read.
+#[allow(dead_code)]
 pub fn list_valid_providers(base: &Path) -> Vec<Provider> {
     let mut providers = Vec::new();
     for provider in [Provider::Google, Provider::Microsoft] {

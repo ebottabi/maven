@@ -2,6 +2,11 @@
 
 An autonomous agent runtime built in Rust. Combines LLM-powered reasoning with tool use, sub-agent delegation, and a 4-layer reinforcement learning system. Domain-agnostic execution — data analysis, code engineering, research, operations.
 
+## Restrictions
+
+- **Never run build commands** — Do not run `cargo build`, `cargo check`, `npm run build`, `vite build`, `tsc`, or any other build/compile commands unless the user explicitly asks for it.
+- **No `/api/` prefix in routes** — HTTP endpoints must never use an `/api/` prefix. Use root-level paths directly (e.g., `/conversations`, `/models`, not `/api/conversations`).
+
 ## Architecture Overview
 
 The runtime is a single Rust binary (`src/main.rs`) that runs an interactive REPL. It streams LLM responses via OpenRouter, dispatches tool calls, manages sub-agents, tracks trajectories, and learns from past executions.
@@ -207,12 +212,47 @@ All from environment variables (`.env` file in runtime directory):
 | `CLICKHOUSE_USER` | No | default | ClickHouse username |
 | `CLICKHOUSE_PASSWORD` | No | — | ClickHouse password |
 | `TAVILY_API_KEY` | For web | — | Tavily search/extract API key |
+| `REDIS_URL` | For serve | `redis://127.0.0.1:6379` | Redis connection URL for task queue and event bus |
+| `WORKER_CONCURRENCY` | No | 4 | Number of concurrent worker threads per process |
 
 **Rules**: No hardcoded model names anywhere. All LLM calls go through OpenRouter.
 
 ## Dependencies (Cargo.toml)
 
-`tokio` (async), `reqwest` (HTTP/streaming), `serde`/`serde_json` (serialization), `chrono` (dates), `thiserror` (errors), `tracing` (logging), `rustyline` (REPL), `uuid` (trajectory IDs), `dotenvy` (.env), `terminal_size`, `glob`, `regex`
+`tokio` (async), `reqwest` (HTTP/streaming), `serde`/`serde_json` (serialization), `chrono` (dates), `thiserror` (errors), `tracing` (logging), `rustyline` (REPL), `uuid` (trajectory IDs), `dotenvy` (.env), `terminal_size`, `glob`, `regex`, `redis` (task queue + event bus)
+
+## Task Queue Architecture (Server Mode)
+
+When running in `--serve` mode, the runtime uses a Redis-backed task queue instead of direct thread spawning:
+
+### Components
+- **API Server** (Axum) — accepts HTTP requests, enqueues tasks, subscribes to Redis events for SSE
+- **Redis** — task queue (LIST), event bus (PUBSUB), conversation locks (SET NX), response bus (LIST + BLPOP)
+- **Workers** — background threads that dequeue tasks and run agents
+
+### Flow
+1. `POST /conversations/:id/messages` → persists message to DB, enqueues task to `maven:tasks`
+2. Worker dequeues task, acquires lock (`maven:lock:{conv_id}`), runs `agent::run()`
+3. Agent events published to `maven:events:{conv_id}` via Redis PUBSUB
+4. `GET /conversations/:id/stream` subscribes to Redis PUBSUB, relays as SSE
+5. Interactive events (bash_confirm, ask_user, checkpoint) block worker on `BLPOP maven:resp:{conv_id}:{confirm_id}`
+6. `POST /conversations/:id/tool-response` pushes response to that Redis LIST
+7. On completion, worker drains `maven:pending:{conv_id}` for queued follow-up messages
+
+### Key Properties
+- **No "agent already running" errors** — messages queue instead of being rejected
+- **Horizontally scalable** — multiple API servers and workers can share Redis
+- **Stateless API servers** — no in-memory state, all coordination via Redis
+- **Per-conversation ordering** — tasks for the same conversation execute sequentially
+
+### Redis Key Patterns
+| Key | Type | Purpose |
+|-----|------|---------|
+| `maven:tasks` | LIST | Global FIFO task queue |
+| `maven:lock:{conv_id}` | STRING (NX, 600s TTL) | Conversation execution lock |
+| `maven:pending:{conv_id}` | LIST | Per-conversation overflow queue |
+| `maven:events:{conv_id}` | PUBSUB channel | SSE events from worker to API |
+| `maven:resp:{conv_id}:{confirm_id}` | LIST | Interactive response from API to worker |
 
 ## System Prompt Assembly (`main.rs`)
 

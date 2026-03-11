@@ -391,27 +391,7 @@ pub async fn synthesize_skill(
         "temperature": 0.3,
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .ok()?;
-
-    let response = client
-        .post("https://openrouter.ai/api/v1/chat/completions")
-        .header("Authorization", format!("Bearer {}", config.openrouter_api_key))
-        .header("Content-Type", "application/json")
-        .header("HTTP-Referer", "https://agentic.bitnob.com")
-        .header("X-Title", "Agentic Skill Synthesis")
-        .json(&payload)
-        .send()
-        .await
-        .ok()?;
-
-    if !response.status().is_success() {
-        return None;
-    }
-
-    let body: serde_json::Value = response.json().await.ok()?;
+    let body = crate::llm::utility_call(config, &payload).await?;
     let skill_content = body["choices"][0]["message"]["content"].as_str()?;
 
     // Save to prompts/skills/learned/

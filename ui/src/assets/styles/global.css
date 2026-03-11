@@ -1,0 +1,133 @@
+/* Global Styles */
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
+    background-color: #ffffff;
+    color: #1a1a1a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* Sidebar */
+.sidebar-bg {
+    background-color: #ffffff;
+    border-right: 1px solid #f0f0f0;
+}
+
+/* Navigation */
+.nav-active {
+    background-color: #3f3f46;
+    color: #ffffff;
+}
+
+.nav-item {
+    transition: background-color 0.15s ease;
+}
+
+.nav-item:hover {
+    background-color: #f8f8f8;
+}
+
+/* Cards */
+.card-modern {
+    background: #ffffff;
+    border: 1px solid #f0f0f0;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+    transition: box-shadow 0.15s ease;
+}
+
+.card-modern:hover {
+    box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+}
+
+/* Buttons */
+.btn-primary {
+    background-color: #3f3f46;
+    color: #ffffff;
+    border: 1px solid #3f3f46;
+    padding: 0.625rem 1.25rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+.btn-primary:hover {
+    background-color: #27272a;
+    border-color: #27272a;
+}
+
+.btn-secondary {
+    background-color: #ffffff;
+    color: #3f3f46;
+    border: 1px solid #f0f0f0;
+    padding: 0.625rem 1.25rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+.btn-secondary:hover {
+    background-color: #f8f8f8;
+    border-color: #e5e5e5;
+}
+
+/* Form Elements */
+.form-input, .form-select, .form-textarea {
+    border: 1px solid #e5e5e5;
+    background-color: #ffffff;
+    color: #1a1a1a;
+    border-radius: 8px;
+    transition: all 0.15s ease;
+}
+
+.form-input::placeholder, .form-textarea::placeholder {
+    color: #9ca3af;
+}
+
+.form-input:focus, .form-select:focus, .form-textarea:focus {
+    outline: none;
+    border-color: #1a1a1a;
+    box-shadow: 0 0 0 1px #1a1a1a;
+}
+
+/* Panel slide-in animation */
+@keyframes slide-in-from-right {
+    from {
+        transform: translateX(100%);
+    }
+    to {
+        transform: translateX(0);
+    }
+}
+
+.animate-slide-in {
+    animation: slide-in-from-right 0.2s ease-out forwards;
+}
+
+/* Markdown overflow safety */
+.markdown-content {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.markdown-content pre,
+.markdown-content code {
+    max-width: 100%;
+}
+
+.markdown-content pre {
+    overflow-x: auto;
+}
+
+.markdown-content table {
+    max-width: 100%;
+    display: block;
+    overflow-x: auto;
+}
+
+.markdown-content img,
+.markdown-content video,
+.markdown-content iframe {
+    max-width: 100%;
+    height: auto;
+}

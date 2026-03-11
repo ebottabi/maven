@@ -232,6 +232,7 @@ impl BanditStore {
     }
 
     /// Get a summary of bandit recommendations for display
+    #[allow(dead_code)]
     pub fn summary(&self) -> String {
         let mut lines = Vec::new();
 

@@ -4,6 +4,13 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+/// Supported LLM API providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmProvider {
+    OpenRouter,
+    Cerebras,
+}
+
 /// Returns the runtime data directory.
 /// Priority: $MAVEN_RUNTIME_DIR > ~/.maven-runtime/ > compile-time fallback (dev mode)
 pub fn runtime_dir() -> PathBuf {
@@ -22,7 +29,11 @@ pub fn runtime_dir() -> PathBuf {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Which LLM provider to use for primary and utility calls.
+    pub llm_provider: LlmProvider,
     pub openrouter_api_key: String,
+    /// Cerebras API key (required when llm_provider == Cerebras).
+    pub cerebras_api_key: Option<String>,
     pub default_model: String,
     pub max_tokens: u64,
     /// Pause and ask user every N turns (0 = never pause)
@@ -33,13 +44,57 @@ pub struct Config {
     /// Model for classification, distillation, and other meta-tasks.
     /// Defaults to default_model if UTILITY_MODEL not set in .env
     pub utility_model: String,
+    /// Redis connection URL for task queue and event bus.
+    pub redis_url: String,
+    /// MySQL connection URL for shared conversation state.
+    /// Format: mysql://user:password@host:port/database
+    pub mysql_url: String,
+    /// Number of concurrent worker threads for processing agent tasks.
+    pub worker_concurrency: usize,
+}
+
+impl Config {
+    /// Get the API base URL for the configured provider.
+    pub fn llm_api_url(&self) -> &'static str {
+        match self.llm_provider {
+            LlmProvider::OpenRouter => "https://openrouter.ai/api/v1/chat/completions",
+            LlmProvider::Cerebras => "https://api.cerebras.ai/v1/chat/completions",
+        }
+    }
+
+    /// Get the API key for the configured provider.
+    pub fn llm_api_key(&self) -> &str {
+        match self.llm_provider {
+            LlmProvider::OpenRouter => &self.openrouter_api_key,
+            LlmProvider::Cerebras => self.cerebras_api_key.as_deref().unwrap_or(""),
+        }
+    }
+
+    /// Whether the configured provider supports Anthropic-style cache_control.
+    pub fn supports_cache_control(&self) -> bool {
+        matches!(self.llm_provider, LlmProvider::OpenRouter)
+    }
 }
 
 impl Config {
     /// Load config from environment variables (.env loaded by dotenvy at startup)
     pub fn from_env() -> Result<Self> {
-        let api_key = std::env::var("OPENROUTER_API_KEY")
-            .map_err(|_| AgentError::Config("OPENROUTER_API_KEY not set".into()))?;
+        // Determine provider from LLM_PROVIDER env var (default: openrouter)
+        let llm_provider = match std::env::var("LLM_PROVIDER").unwrap_or_default().to_lowercase().as_str() {
+            "cerebras" => LlmProvider::Cerebras,
+            _ => LlmProvider::OpenRouter,
+        };
+
+        // Require the appropriate API key for the selected provider
+        let openrouter_api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+        let cerebras_api_key = std::env::var("CEREBRAS_API_KEY").ok();
+
+        if llm_provider == LlmProvider::OpenRouter && openrouter_api_key.is_empty() {
+            return Err(AgentError::Config("OPENROUTER_API_KEY not set".into()));
+        }
+        if llm_provider == LlmProvider::Cerebras && cerebras_api_key.is_none() {
+            return Err(AgentError::Config("CEREBRAS_API_KEY not set (required when LLM_PROVIDER=cerebras)".into()));
+        }
 
         let default_model = std::env::var("DEFAULT_MODEL")
             .map_err(|_| AgentError::Config("DEFAULT_MODEL not set in .env".into()))?;
@@ -48,7 +103,9 @@ impl Config {
             .unwrap_or_else(|_| default_model.clone());
 
         Ok(Self {
-            openrouter_api_key: api_key,
+            llm_provider,
+            openrouter_api_key,
+            cerebras_api_key,
             default_model,
             max_tokens: std::env::var("MAX_TOKENS")
                 .ok()
@@ -65,6 +122,15 @@ impl Config {
             system_prompt_path: std::env::var("SYSTEM_PROMPT")
                 .unwrap_or_else(|_| "prompts/system.md".into()),
             utility_model,
+            redis_url: std::env::var("REDIS_URL")
+                .unwrap_or_else(|_| "redis://127.0.0.1:6379".into()),
+            mysql_url: std::env::var("MYSQL_URL")
+                .or_else(|_| std::env::var("DATABASE_URL"))
+                .unwrap_or_else(|_| "mysql://root@127.0.0.1:3306/maven".into()),
+            worker_concurrency: std::env::var("WORKER_CONCURRENCY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(4),
         })
     }
 }
@@ -105,12 +171,14 @@ pub struct Profile {
 /// Tracks which external service credentials are available.
 /// Used for capability-based tool filtering — only expose tools for services
 /// the user has actually configured credentials for.
+#[allow(dead_code)]
 pub struct AuthState {
     /// Set of available capability keys: "openrouter", "clickhouse", "tavily",
     /// "google", "microsoft"
     available: HashSet<String>,
 }
 
+#[allow(dead_code)]
 impl AuthState {
     /// Build AuthState by checking which API keys/credentials are configured.
     /// For Google/Microsoft, checks the encrypted vault for stored tokens.
@@ -119,6 +187,9 @@ impl AuthState {
 
         if std::env::var("OPENROUTER_API_KEY").is_ok() {
             available.insert("openrouter".into());
+        }
+        if std::env::var("CEREBRAS_API_KEY").is_ok() {
+            available.insert("cerebras".into());
         }
         if std::env::var("CLICKHOUSE_HOST").is_ok() {
             available.insert("clickhouse".into());

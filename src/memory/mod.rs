@@ -608,6 +608,7 @@ fn get_relationships(conn: &Connection, entity_id: i64) -> Vec<Relationship> {
 }
 
 /// Count total facts and entities in the database.
+#[allow(dead_code)]
 pub fn stats(conn: &Connection) -> (i64, i64) {
     let facts: i64 = conn
         .query_row("SELECT COUNT(*) FROM facts", [], |row| row.get(0))

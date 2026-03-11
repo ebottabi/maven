@@ -1,169 +1,260 @@
-//! Code execution sandbox — run Python or JavaScript code safely.
+//! Docker-based code sandbox for safe execution of user-requested scripts.
 //!
-//! `code_execute` — takes source code and a language (python/javascript),
-//! executes it in a subprocess with a timeout, and returns stdout/stderr.
+//! Provides isolated execution environments using Docker containers.
+//! Supports Python, Node.js, and shell scripts with timeout enforcement.
 //!
-//! Safety measures:
-//! - 30-second execution timeout (configurable)
-//! - Output truncated to 50KB to prevent memory exhaustion
-//! - Runs as a subprocess (not in-process)
-//!
-//! For stronger isolation, set `SANDBOX_DOCKER=true` in .env to run code
-//! inside a Docker container with no network access.
+//! Configuration:
+//! - `SANDBOX_ENABLED` — enable/disable sandbox (default: false)
+//! - `SANDBOX_IMAGE` — Docker image to use (default: "maven-sandbox")
+//! - `SANDBOX_TIMEOUT` — max execution time in seconds (default: 30)
 
 use crate::error::{AgentError, Result};
-use std::process::Stdio;
+use std::path::PathBuf;
+use std::time::Duration;
 
-const DEFAULT_TIMEOUT_SECS: u64 = 30;
-const MAX_OUTPUT_BYTES: usize = 50_000;
+/// Result of a sandbox execution.
+#[derive(Debug, Clone)]
+pub struct SandboxResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub duration_ms: u128,
+    /// Files created or modified during execution (relative to workspace).
+    pub output_files: Vec<String>,
+}
 
-/// Execute code in a sandboxed subprocess.
+/// Sandbox trait — abstraction for code execution environments.
+#[async_trait::async_trait]
+pub trait Sandbox: Send + Sync {
+    /// Execute code in the sandbox.
+    async fn exec(&self, lang: &str, code: &str, timeout: Duration) -> Result<SandboxResult>;
+
+    /// Read a file from the sandbox workspace.
+    #[allow(dead_code)]
+    async fn read_file(&self, path: &str) -> Result<Vec<u8>>;
+
+    /// List files in a directory within the sandbox workspace.
+    async fn list_files(&self, dir: &str) -> Result<Vec<String>>;
+}
+
+/// Docker-based sandbox implementation.
+pub struct DockerSandbox {
+    image: String,
+    timeout: Duration,
+    workspace: PathBuf,
+}
+
+impl DockerSandbox {
+    /// Create a new Docker sandbox for a conversation.
+    pub fn new(conv_id: &str) -> Self {
+        let image = std::env::var("SANDBOX_IMAGE")
+            .unwrap_or_else(|_| "maven-sandbox".to_string());
+        let timeout_secs: u64 = std::env::var("SANDBOX_TIMEOUT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30);
+        let runtime_dir = crate::config::runtime_dir();
+        let workspace = runtime_dir.join("output").join("sandbox").join(conv_id);
+
+        // Ensure workspace directory exists
+        let _ = std::fs::create_dir_all(&workspace);
+
+        Self {
+            image,
+            timeout: Duration::from_secs(timeout_secs),
+            workspace,
+        }
+    }
+
+    /// Check if sandbox is enabled via environment variable.
+    pub fn is_enabled() -> bool {
+        std::env::var("SANDBOX_ENABLED")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false)
+    }
+
+    /// Get the workspace path for this sandbox.
+    #[allow(dead_code)]
+    pub fn workspace_path(&self) -> &PathBuf {
+        &self.workspace
+    }
+
+    /// Detect language from file extension or explicit lang parameter.
+    fn detect_runner(lang: &str) -> (&'static str, &'static str) {
+        match lang.to_lowercase().as_str() {
+            "python" | "py" => ("python3", "script.py"),
+            "javascript" | "js" | "node" => ("node", "script.js"),
+            "typescript" | "ts" => ("npx tsx", "script.ts"),
+            "bash" | "sh" | "shell" => ("bash", "script.sh"),
+            "ruby" | "rb" => ("ruby", "script.rb"),
+            _ => ("bash", "script.sh"),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Sandbox for DockerSandbox {
+    async fn exec(&self, lang: &str, code: &str, timeout: Duration) -> Result<SandboxResult> {
+        let start = std::time::Instant::now();
+        let (runner, filename) = Self::detect_runner(lang);
+        let timeout = if timeout.as_secs() > 0 { timeout } else { self.timeout };
+
+        // Write the script to the workspace
+        let script_path = self.workspace.join(filename);
+        tokio::fs::write(&script_path, code).await.map_err(|e| AgentError::Tool {
+            tool: "sandbox".into(),
+            message: format!("Failed to write script: {e}"),
+        })?;
+
+        // List files before execution to detect new outputs
+        let files_before: std::collections::HashSet<String> = self.list_files(".")
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        // Run Docker container
+        let output = tokio::process::Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network=none",
+                &format!("--memory=512m"),
+                &format!("--cpus=1"),
+                &format!("--stop-timeout={}", timeout.as_secs()),
+                "-v",
+                &format!("{}:/workspace", self.workspace.display()),
+                "-w",
+                "/workspace",
+                &self.image,
+                "bash",
+                "-c",
+                &format!("timeout {} {} {}", timeout.as_secs(), runner, filename),
+            ])
+            .output()
+            .await
+            .map_err(|e| AgentError::Tool {
+                tool: "sandbox".into(),
+                message: format!("Failed to run Docker: {e}. Is Docker installed and running?"),
+            })?;
+
+        let duration_ms = start.elapsed().as_millis();
+
+        // List files after execution to detect new outputs
+        let files_after = self.list_files(".")
+            .await
+            .unwrap_or_default();
+        let output_files: Vec<String> = files_after
+            .into_iter()
+            .filter(|f| !files_before.contains(f) && f != filename)
+            .collect();
+
+        // Clean up the script file
+        let _ = tokio::fs::remove_file(&script_path).await;
+
+        Ok(SandboxResult {
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            exit_code: output.status.code().unwrap_or(-1),
+            duration_ms,
+            output_files,
+        })
+    }
+
+    async fn read_file(&self, path: &str) -> Result<Vec<u8>> {
+        let full_path = self.workspace.join(path);
+        // Security: prevent path traversal
+        if !full_path.starts_with(&self.workspace) {
+            return Err(AgentError::Tool {
+                tool: "sandbox".into(),
+                message: "Path traversal not allowed".into(),
+            });
+        }
+        tokio::fs::read(&full_path).await.map_err(|e| AgentError::Tool {
+            tool: "sandbox".into(),
+            message: format!("Failed to read file: {e}"),
+        })
+    }
+
+    async fn list_files(&self, dir: &str) -> Result<Vec<String>> {
+        let full_path = self.workspace.join(dir);
+        if !full_path.starts_with(&self.workspace) {
+            return Err(AgentError::Tool {
+                tool: "sandbox".into(),
+                message: "Path traversal not allowed".into(),
+            });
+        }
+
+        let mut files = Vec::new();
+        let mut entries = match tokio::fs::read_dir(&full_path).await {
+            Ok(e) => e,
+            Err(_) => return Ok(files),
+        };
+
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if let Ok(name) = entry.file_name().into_string() {
+                if entry.file_type().await.map(|t| t.is_file()).unwrap_or(false) {
+                    files.push(name);
+                }
+            }
+        }
+
+        Ok(files)
+    }
+}
+
+/// Execute code in the sandbox. This is the tool-facing function called from mod.rs.
 pub async fn execute(arguments: &str) -> Result<String> {
-    let args: serde_json::Value = serde_json::from_str(arguments)?;
+    if !DockerSandbox::is_enabled() {
+        return Err(AgentError::Tool {
+            tool: "sandbox_exec".into(),
+            message: "Sandbox is not enabled. Set SANDBOX_ENABLED=true to enable Docker sandboxing.".into(),
+        });
+    }
 
+    let args: serde_json::Value = serde_json::from_str(arguments)?;
+    let lang = args["language"].as_str().unwrap_or("python");
     let code = args["code"].as_str().unwrap_or_default();
-    let language = args["language"].as_str().unwrap_or("python");
-    let timeout_secs = args["timeout"].as_u64().unwrap_or(DEFAULT_TIMEOUT_SECS).min(60);
+    let conv_id = args["conversation_id"].as_str().unwrap_or("default");
+    let timeout_secs: u64 = args["timeout"].as_u64().unwrap_or(30);
 
     if code.is_empty() {
-        return Ok("Error: 'code' is required".into());
+        return Err(AgentError::Tool {
+            tool: "sandbox_exec".into(),
+            message: "No code provided".into(),
+        });
     }
 
-    let use_docker = std::env::var("SANDBOX_DOCKER")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
+    let sandbox = DockerSandbox::new(conv_id);
+    let result = sandbox.exec(lang, code, Duration::from_secs(timeout_secs)).await?;
 
-    if use_docker {
-        execute_docker(code, language, timeout_secs).await
-    } else {
-        execute_local(code, language, timeout_secs).await
+    let mut output = String::new();
+
+    if !result.stdout.is_empty() {
+        output.push_str(&format!("--- stdout ---\n{}\n", result.stdout.trim()));
     }
-}
+    if !result.stderr.is_empty() {
+        output.push_str(&format!("--- stderr ---\n{}\n", result.stderr.trim()));
+    }
 
-/// Execute code directly via local interpreter with timeout.
-async fn execute_local(code: &str, language: &str, timeout_secs: u64) -> Result<String> {
-    let (cmd, args) = match language {
-        "python" | "python3" => ("python3", vec!["-c", code]),
-        "javascript" | "js" | "node" => ("node", vec!["-e", code]),
-        other => return Ok(format!("Unsupported language: {other}. Use 'python' or 'javascript'.")),
-    };
+    output.push_str(&format!(
+        "\nExit code: {} | Duration: {}ms",
+        result.exit_code, result.duration_ms
+    ));
 
-    let child = tokio::process::Command::new(cmd)
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| AgentError::Tool {
-            tool: "code_execute".into(),
-            message: format!("Failed to spawn {cmd}: {e}. Is {cmd} installed?"),
-        })?;
-
-    let timeout = std::time::Duration::from_secs(timeout_secs);
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let exit_code = output.status.code().unwrap_or(-1);
-
-            let mut result = String::new();
-            if !stdout.is_empty() {
-                result.push_str(&truncate(&stdout, MAX_OUTPUT_BYTES));
-            }
-            if !stderr.is_empty() {
-                if !result.is_empty() {
-                    result.push_str("\n--- stderr ---\n");
-                }
-                result.push_str(&truncate(&stderr, MAX_OUTPUT_BYTES));
-            }
-            if result.is_empty() {
-                result = format!("(no output, exit code: {exit_code})");
-            } else if exit_code != 0 {
-                result.push_str(&format!("\n\nExit code: {exit_code}"));
-            }
-
-            Ok(result)
+    if !result.output_files.is_empty() {
+        output.push_str(&format!(
+            "\nOutput files: {}",
+            result.output_files.join(", ")
+        ));
+        // Report paths relative to the served files directory
+        for file in &result.output_files {
+            output.push_str(&format!(
+                "\nFile: output/sandbox/{}/{}",
+                conv_id, file
+            ));
         }
-        Ok(Err(e)) => Ok(format!("Execution error: {e}")),
-        Err(_) => Ok(format!(
-            "Execution timed out after {timeout_secs} seconds. \
-             Consider optimizing the code or increasing the timeout."
-        )),
     }
-}
 
-/// Execute code inside a Docker container with no network access.
-async fn execute_docker(code: &str, language: &str, timeout_secs: u64) -> Result<String> {
-    let (image, cmd_args) = match language {
-        "python" | "python3" => ("python:3.12-slim", vec!["python3", "-c", code]),
-        "javascript" | "js" | "node" => ("node:20-slim", vec!["node", "-e", code]),
-        other => return Ok(format!("Unsupported language: {other}. Use 'python' or 'javascript'.")),
-    };
-
-    let mut docker_args = vec![
-        "run",
-        "--rm",
-        "--network=none",        // No network access
-        "--memory=256m",         // 256MB memory limit
-        "--cpus=1",              // 1 CPU core
-        "--read-only",           // Read-only filesystem
-        "--tmpfs=/tmp:size=64m", // Writable /tmp
-        image,
-    ];
-    docker_args.extend(cmd_args.iter().map(|s| *s));
-
-    let child = tokio::process::Command::new("docker")
-        .args(&docker_args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| AgentError::Tool {
-            tool: "code_execute".into(),
-            message: format!("Failed to spawn docker: {e}. Is Docker installed and running?"),
-        })?;
-
-    let timeout = std::time::Duration::from_secs(timeout_secs + 10); // extra time for container startup
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let exit_code = output.status.code().unwrap_or(-1);
-
-            let mut result = String::new();
-            if !stdout.is_empty() {
-                result.push_str(&truncate(&stdout, MAX_OUTPUT_BYTES));
-            }
-            if !stderr.is_empty() {
-                if !result.is_empty() {
-                    result.push_str("\n--- stderr ---\n");
-                }
-                result.push_str(&truncate(&stderr, MAX_OUTPUT_BYTES));
-            }
-            if result.is_empty() {
-                result = format!("(no output, exit code: {exit_code})");
-            } else if exit_code != 0 {
-                result.push_str(&format!("\n\nExit code: {exit_code}"));
-            }
-
-            Ok(result)
-        }
-        Ok(Err(e)) => Ok(format!("Docker execution error: {e}")),
-        Err(_) => Ok(format!(
-            "Docker execution timed out after {} seconds.",
-            timeout_secs + 10
-        )),
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        let mut end = max;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}...\n(output truncated at {} bytes)", &s[..end], max)
-    }
+    Ok(output)
 }

@@ -118,15 +118,28 @@ async fn ensure_browser() -> Result<&'static Browser> {
                     ),
                 })?;
 
-            // Spawn the CDP handler as a background task — it processes
-            // DevTools protocol messages between our code and Chrome.
-            tokio::spawn(async move {
-                while let Some(h) = handler.next().await {
-                    if h.is_err() {
-                        break;
-                    }
-                }
-            });
+            // Spawn the CDP handler on a dedicated OS thread with its own
+            // tokio runtime.  The BROWSER lives in a static OnceCell so it
+            // outlives any single agent conversation.  If we used tokio::spawn
+            // the handler would be tied to the per-conversation single-threaded
+            // runtime and die when that runtime is dropped, leaving the cached
+            // Browser with dead channels ("receiver is gone").
+            std::thread::Builder::new()
+                .name("cdp-handler".into())
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("cdp-handler runtime");
+                    rt.block_on(async move {
+                        while let Some(h) = handler.next().await {
+                            if h.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                })
+                .expect("Failed to spawn cdp-handler thread");
 
             Ok(browser)
         })
@@ -585,11 +598,12 @@ async fn remove_highlights(page: &Page) {
     page.evaluate(js).await.ok();
 }
 
-/// Capture a screenshot and save it to `output/screenshots/`.
-/// Returns the file path on success.
+/// Capture a screenshot and save it to `<runtime_dir>/output/screenshots/`.
+/// Returns the relative path (`output/screenshots/...`) on success for use with `/files/` endpoint.
 async fn take_screenshot(page: &Page, label: &str) -> Option<String> {
-    let dir = std::path::Path::new("output/screenshots");
-    let _ = std::fs::create_dir_all(dir);
+    let runtime_dir = crate::config::runtime_dir();
+    let dir = runtime_dir.join("output/screenshots");
+    let _ = std::fs::create_dir_all(&dir);
 
     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
     let safe_label: String = label
@@ -610,7 +624,8 @@ async fn take_screenshot(page: &Page, label: &str) -> Option<String> {
     ).await {
         Ok(_) => {
             tracing::info!(path = %path.display(), "Screenshot captured");
-            Some(path.display().to_string())
+            // Return relative path for use with /files/ endpoint
+            Some(format!("output/screenshots/{}", filename))
         }
         Err(e) => {
             tracing::debug!(error = %e, "Screenshot capture failed");
